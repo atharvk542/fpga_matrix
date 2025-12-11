@@ -1,6 +1,5 @@
 // Convolution Controller - performs 2D convolution using 4 MACs
 // Computes 4 output pixels in parallel (2x2 tile), outputs row-by-row
-// Uses 3x3 kernel on 8x8 image = 6x6 output
 
 module ConvController #(
     parameter WORD_WIDTH = 8,

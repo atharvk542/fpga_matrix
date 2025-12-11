@@ -1,5 +1,4 @@
 // Image bank - returns pixel value for given output position and kernel index
-// Supports Q7 fixed-point grayscale (0 = 0.0, 127 = 0.992)
 // MODE 0: Uses hardcoded test pattern (square with gradient)
 // MODE 1: Uses ImageBank_Custom from image_bram.v (preprocessed image)
 module ImageBank #(
@@ -59,7 +58,7 @@ module ImageBank #(
 endmodule
 
 
-// Kernel bank - stores 3x3 convolution kernel (Q7 fixed-point)
+// Kernel bank - stores 3x3 Sobel edge detection kernel (Q7 fixed-point)
 module KernelBank #(
     parameter DATA_W = 8
 )(
@@ -67,12 +66,6 @@ module KernelBank #(
     input [3:0] k_idx,
     output reg signed [DATA_W-1:0] weight
 );
-    // Sobel horizontal edge detection kernel (Q7 format):
-    // -1.0 ≈ -128 (actually -127 for symmetry)
-    // -2.0 would be -256 but we approximate as -127 (clamped)
-    // Scaled Sobel: [-0.5  0  0.5]  = [-64  0  64]
-    //               [-1.0  0  1.0]    [-127 0  127]
-    //               [-0.5  0  0.5]    [-64  0  64]
     always @(posedge clk) begin
         case (k_idx)
             4'd0:    weight <= -8'sd64;   // top-left: -0.5

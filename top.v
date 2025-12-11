@@ -2,7 +2,6 @@
 
 module top_go_board(
     input CLK,        // 25MHz clock from go-board
-    input RX,         // UART RX pin (for streaming mode)
     output TX,        // UART TX pin
     output LED1,      // Blink LED to show FPGA is alive
     output LED2,      // Show reset state
@@ -11,7 +10,7 @@ module top_go_board(
 );
 
     // Test configuration
-    // 0=Matrix multiply (Q7), 1=Edge detection (Q7 grayscale), 2=Streaming convolution
+    // 0=Matrix multiply (Q7), 1=Edge detection (Q7 grayscale)
     parameter TEST_MODE = 1;
     
     // Fixed-point configuration
@@ -29,10 +28,6 @@ module top_go_board(
     parameter IMG_W = 32;      // 32x32 image (max for 4-bit tile counters)
     parameter IMG_H = 32;
     parameter USE_CUSTOM_IMAGE = 1;  // 0=test pattern, 1=custom image (flower)
-    
-    // Streaming convolution (TEST_MODE=2)
-    parameter STREAM_IMG_W = 32;   // 32x32 streamed image
-    parameter STREAM_IMG_H = 32;
     
     parameter CLK_FREQ = 25000000;
     parameter BAUD = 115200;
@@ -118,24 +113,6 @@ module top_go_board(
                 .reset(reset),
                 .done(controller_done),
                 .uart_tx(uart_tx),
-                .uart_busy_out(controller_uart_busy)
-            );
-        end else begin : STREAMING_CONV
-            // Streaming convolution - receives image via UART
-            StreamConvController #(
-                .WORD_WIDTH(WORD_WIDTH),
-                .ACC_W(ACC_W),
-                .IMG_W(STREAM_IMG_W),
-                .IMG_H(STREAM_IMG_H),
-                .CLK_FREQ(CLK_FREQ),
-                .BAUD(BAUD),
-                .FRAC_BITS(FRAC_BITS)
-            ) controller_inst (
-                .clk(clk),
-                .reset(reset),
-                .done(controller_done),
-                .uart_tx(uart_tx),
-                .uart_rx(RX),
                 .uart_busy_out(controller_uart_busy)
             );
         end
