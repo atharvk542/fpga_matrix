@@ -11,7 +11,8 @@ module Controller #(
     parameter N = 4,          // Cols of A, Rows of B
     parameter P = 4,          // Cols of B and C
     parameter CLK_FREQ = 25000000,
-    parameter BAUD = 115200
+    parameter BAUD = 115200,
+    parameter FRAC_BITS = 0   // Fixed-point fractional bits
 )(
     input clk,
     input reset,
@@ -126,7 +127,8 @@ module Controller #(
                     .ROW(i),
                     .COL(j),
                     .DATA_W(WORD_WIDTH),
-                    .ACC_W(ACC_W)
+                    .ACC_W(ACC_W),
+                    .FRAC_BITS(FRAC_BITS)
                 ) mac_inst (
                     .clk(clk),
                     .reset_acc(reset_acc),

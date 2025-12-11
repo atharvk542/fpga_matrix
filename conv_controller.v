@@ -8,7 +8,9 @@ module ConvController #(
     parameter IMG_W = 8,      // Input image width
     parameter IMG_H = 8,      // Input image height
     parameter CLK_FREQ = 25000000,
-    parameter BAUD = 115200
+    parameter BAUD = 115200,
+    parameter FRAC_BITS = 0,  // Fixed-point fractional bits (0 = integer mode)
+    parameter USE_CUSTOM_IMAGE = 1  // 0=test pattern, 1=custom image from image_bram.v
 )(
     input clk,
     input reset,
@@ -42,8 +44,9 @@ module ConvController #(
     reg [3:0] state;
 
     // Tile position (which 2x2 output tile)
-    reg [3:0] tile_x;
-    reg [3:0] tile_y;
+    // widened to support larger images (up to 64x64)
+    reg [5:0] tile_x;
+    reg [5:0] tile_y;
     
     // Which row of tile we're outputting (0 or 1)
     reg local_row;
@@ -67,9 +70,9 @@ module ConvController #(
     // Kernel weight (same for all MACs)
     wire signed [WORD_WIDTH-1:0] kernel_val;
 
-    // Current output position
-    wire [3:0] base_out_row = tile_y * 2;
-    wire [3:0] base_out_col = tile_x * 2;
+    // Current output position (widened to address full image)
+    wire [6:0] base_out_row = tile_y * 2;
+    wire [6:0] base_out_col = tile_x * 2;
 
     // Image bank instances - one per output pixel in 2x2 tile
     genvar p;
@@ -78,7 +81,8 @@ module ConvController #(
             ImageBank #(
                 .DATA_W(WORD_WIDTH),
                 .IMG_W(IMG_W),
-                .IMG_H(IMG_H)
+                .IMG_H(IMG_H),
+                .USE_CUSTOM_IMAGE(USE_CUSTOM_IMAGE)
             ) img_bank (
                 .clk(clk),
                 .out_row(base_out_row + p[1]),  // +0 or +1 for row
@@ -106,7 +110,8 @@ module ConvController #(
         for (p = 0; p < 4; p = p + 1) begin : MACS
             ConvMac #(
                 .DATA_W(WORD_WIDTH),
-                .ACC_W(ACC_W)
+                .ACC_W(ACC_W),
+                .FRAC_BITS(FRAC_BITS)
             ) mac_inst (
                 .clk(clk),
                 .reset_acc(reset_acc),
@@ -297,7 +302,8 @@ endmodule
 // Simple MAC for convolution
 module ConvMac #(
     parameter DATA_W = 8,
-    parameter ACC_W = 16
+    parameter ACC_W = 16,
+    parameter FRAC_BITS = 0   // Fixed-point fractional bits
 )(
     input clk,
     input reset_acc,
@@ -306,10 +312,17 @@ module ConvMac #(
     input signed [DATA_W-1:0] weight,
     output reg signed [ACC_W-1:0] acc_out
 );
+    reg signed [ACC_W-1:0] acc_internal;
+    
     always @(posedge clk) begin
-        if (reset_acc)
+        if (reset_acc) begin
+            acc_internal <= 0;
             acc_out <= 0;
-        else if (enabled)
-            acc_out <= acc_out + pixel * weight;
+        end else if (enabled) begin
+            acc_internal <= acc_internal + pixel * weight;
+            // Apply fixed-point scaling continuously (for convolution, scale at end)
+            // For now, output scaled version
+            acc_out <= (FRAC_BITS > 0) ? (acc_internal >>> FRAC_BITS) : acc_internal;
+        end
     end
 endmodule

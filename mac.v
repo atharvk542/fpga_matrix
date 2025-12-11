@@ -3,7 +3,8 @@ module Mac #(
     parameter COL = 0,
     parameter MAC_ID = 0,
     parameter DATA_W = 16,
-    parameter ACC_W = 48
+    parameter ACC_W = 48,
+    parameter FRAC_BITS = 0    // Fixed-point fractional bits (0 = integer mode)
 )(
     input clk,
     input start_tile,
@@ -28,7 +29,9 @@ module Mac #(
                 acc <= acc + (a_in * b_in);
 
             if (latch_result) begin
-                result_out   <= acc;
+                // Scale fixed-point result: shift right by FRAC_BITS
+                // For FRAC_BITS=0 (integer mode), this is just acc
+                result_out   <= (FRAC_BITS > 0) ? (acc >>> FRAC_BITS) : acc;
                 result_valid <= 1;
             end
         end

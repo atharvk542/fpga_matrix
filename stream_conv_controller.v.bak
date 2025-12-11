@@ -1,0 +1,406 @@
+// Streaming Convolution Controller
+// Receives image via UART, processes with 3x3 kernel, outputs results
+// Uses line buffer for memory-efficient streaming (only 3 rows stored)
+
+module StreamConvController #(
+    parameter WORD_WIDTH = 8,
+    parameter ACC_W = 16,
+    parameter IMG_W = 32,         // Input image width
+    parameter IMG_H = 32,         // Input image height
+    parameter CLK_FREQ = 25000000,
+    parameter BAUD = 115200,
+    parameter FRAC_BITS = 7       // Q7 fixed-point
+)(
+    input clk,
+    input reset,
+    output reg done,
+    output wire uart_tx,
+    input wire uart_rx,
+    output wire uart_busy_out
+);
+
+    // Output image size (valid convolution)
+    localparam OUT_W = IMG_W - 2;
+    localparam OUT_H = IMG_H - 2;
+
+    // FSM states
+    localparam IDLE           = 5'd0,
+               WAIT_START     = 5'd1,
+               RECV_ROW       = 5'd2,
+               WAIT_BYTE      = 5'd3,
+               STORE_PIXEL    = 5'd4,
+               CHECK_ROW_DONE = 5'd5,
+               INIT_CONV      = 5'd6,
+               COMPUTE_PIXEL  = 5'd7,
+               WAIT_KERNEL    = 5'd8,
+               ACCUMULATE     = 5'd9,
+               NEXT_K         = 5'd10,
+               SCALE_RESULT   = 5'd11,
+               SEND_RESULT    = 5'd12,
+               WAIT_UART      = 5'd13,
+               NEXT_PIXEL     = 5'd14,
+               NEXT_ROW       = 5'd15,
+               SHIFT_BUFFER   = 5'd16,
+               DONE_STATE     = 5'd17;
+
+    reg [4:0] state;
+
+    // Line buffer: 3 rows × IMG_W pixels
+    // Row 0 = oldest, Row 2 = newest
+    reg signed [WORD_WIDTH-1:0] line_buffer [0:2][0:IMG_W-1];
+    
+    // Current positions
+    reg [6:0] recv_col;           // Column being received (0 to IMG_W-1)
+    reg [6:0] recv_row_count;     // Total rows received
+    reg [6:0] out_row;            // Current output row
+    reg [6:0] out_col;            // Current output column
+    reg [3:0] k_idx;              // Kernel index (0-8)
+    
+    // Computation registers
+    reg signed [ACC_W-1:0] acc;
+    reg signed [ACC_W-1:0] scaled_result;
+    
+    // UART RX
+    wire [7:0] rx_byte;
+    wire rx_valid;
+    reg rx_ready;
+    
+    // UART TX
+    reg [ACC_W-1:0] tx_data;
+    reg tx_send;
+    reg tx_newline;
+    wire tx_busy;
+
+    // Kernel weights (Sobel X in Q7)
+    wire signed [WORD_WIDTH-1:0] kernel_weight;
+    reg [3:0] kernel_addr;
+    
+    KernelBank #(.DATA_W(WORD_WIDTH)) kernel_inst (
+        .clk(clk),
+        .k_idx(kernel_addr),
+        .weight(kernel_weight)
+    );
+
+    // UART RX module
+    UART_RX #(
+        .CLK_FREQ(CLK_FREQ),
+        .BAUD(BAUD)
+    ) uart_rx_inst (
+        .clk(clk),
+        .reset(reset),
+        .rx(uart_rx),
+        .data_out(rx_byte),
+        .valid(rx_valid)
+    );
+
+    // UART TX (formatter for hex output)
+    UART_Formatter #(
+        .DATA_W(ACC_W),
+        .CLK_FREQ(CLK_FREQ),
+        .BAUD(BAUD)
+    ) uart_tx_inst (
+        .clk(clk),
+        .reset(reset),
+        .data_in(tx_data),
+        .send(tx_send),
+        .newline(tx_newline),
+        .tx(uart_tx),
+        .busy(tx_busy)
+    );
+
+    assign uart_busy_out = tx_busy;
+
+    // Get pixel from line buffer for convolution
+    // k_idx: 0-2 = row 0, 3-5 = row 1, 6-8 = row 2
+    wire [1:0] k_row = k_idx / 3;
+    wire [1:0] k_col_offset = k_idx % 3;
+    wire [6:0] pixel_col = out_col + k_col_offset;
+    wire signed [WORD_WIDTH-1:0] pixel_value = line_buffer[k_row][pixel_col];
+
+    // Loop variables
+    integer i, j;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            state <= IDLE;
+            recv_col <= 0;
+            recv_row_count <= 0;
+            out_row <= 0;
+            out_col <= 0;
+            k_idx <= 0;
+            acc <= 0;
+            scaled_result <= 0;
+            done <= 0;
+            tx_send <= 0;
+            tx_newline <= 0;
+            kernel_addr <= 0;
+            
+            // Clear line buffer
+            for (i = 0; i < 3; i = i + 1) begin
+                for (j = 0; j < IMG_W; j = j + 1) begin
+                    line_buffer[i][j] <= 0;
+                end
+            end
+        end else begin
+            tx_send <= 0;
+            
+            case (state)
+                IDLE: begin
+                    recv_col <= 0;
+                    recv_row_count <= 0;
+                    out_row <= 0;
+                    out_col <= 0;
+                    state <= WAIT_START;
+                end
+
+                WAIT_START: begin
+                    // Wait for first byte to start receiving
+                    if (rx_valid) begin
+                        // Store first pixel
+                        line_buffer[0][0] <= rx_byte;
+                        recv_col <= 1;
+                        state <= RECV_ROW;
+                    end
+                end
+
+                RECV_ROW: begin
+                    state <= WAIT_BYTE;
+                end
+
+                WAIT_BYTE: begin
+                    if (rx_valid) begin
+                        state <= STORE_PIXEL;
+                    end
+                end
+
+                STORE_PIXEL: begin
+                    // Store pixel in current row of line buffer
+                    // recv_row_count % 3 gives buffer row index
+                    line_buffer[recv_row_count % 3][recv_col] <= rx_byte;
+                    recv_col <= recv_col + 1;
+                    state <= CHECK_ROW_DONE;
+                end
+
+                CHECK_ROW_DONE: begin
+                    if (recv_col >= IMG_W) begin
+                        // Row complete
+                        recv_col <= 0;
+                        recv_row_count <= recv_row_count + 1;
+                        
+                        if (recv_row_count >= 2) begin
+                            // Have 3 rows, can start convolution
+                            state <= INIT_CONV;
+                        end else begin
+                            // Need more rows
+                            state <= RECV_ROW;
+                        end
+                    end else begin
+                        state <= WAIT_BYTE;
+                    end
+                end
+
+                INIT_CONV: begin
+                    out_col <= 0;
+                    acc <= 0;
+                    k_idx <= 0;
+                    kernel_addr <= 0;
+                    state <= WAIT_KERNEL;
+                end
+
+                WAIT_KERNEL: begin
+                    // Wait for kernel weight to be ready
+                    state <= COMPUTE_PIXEL;
+                end
+
+                COMPUTE_PIXEL: begin
+                    // Accumulate pixel * kernel
+                    acc <= acc + pixel_value * kernel_weight;
+                    state <= NEXT_K;
+                end
+
+                NEXT_K: begin
+                    if (k_idx < 8) begin
+                        k_idx <= k_idx + 1;
+                        kernel_addr <= k_idx + 1;
+                        state <= WAIT_KERNEL;
+                    end else begin
+                        state <= SCALE_RESULT;
+                    end
+                end
+
+                SCALE_RESULT: begin
+                    // Apply fixed-point scaling
+                    if (FRAC_BITS > 0)
+                        scaled_result <= acc >>> FRAC_BITS;
+                    else
+                        scaled_result <= acc;
+                    state <= SEND_RESULT;
+                end
+
+                SEND_RESULT: begin
+                    if (!tx_busy) begin
+                        tx_data <= scaled_result;
+                        tx_send <= 1;
+                        tx_newline <= (out_col == OUT_W - 1);
+                        state <= WAIT_UART;
+                    end
+                end
+
+                WAIT_UART: begin
+                    if (!tx_busy) begin
+                        state <= NEXT_PIXEL;
+                    end
+                end
+
+                NEXT_PIXEL: begin
+                    if (out_col < OUT_W - 1) begin
+                        out_col <= out_col + 1;
+                        acc <= 0;
+                        k_idx <= 0;
+                        kernel_addr <= 0;
+                        state <= WAIT_KERNEL;
+                    end else begin
+                        state <= NEXT_ROW;
+                    end
+                end
+
+                NEXT_ROW: begin
+                    if (out_row < OUT_H - 1) begin
+                        out_row <= out_row + 1;
+                        out_col <= 0;
+                        
+                        // Check if we need more rows or can continue
+                        if (recv_row_count < IMG_H) begin
+                            // Need to receive next row and shift buffer
+                            state <= SHIFT_BUFFER;
+                        end else begin
+                            // All rows received, just continue processing
+                            state <= INIT_CONV;
+                        end
+                    end else begin
+                        state <= DONE_STATE;
+                    end
+                end
+
+                SHIFT_BUFFER: begin
+                    // Shift line buffer: row 0 <- row 1, row 1 <- row 2
+                    // Then receive new row into row 2
+                    for (j = 0; j < IMG_W; j = j + 1) begin
+                        line_buffer[0][j] <= line_buffer[1][j];
+                        line_buffer[1][j] <= line_buffer[2][j];
+                    end
+                    recv_col <= 0;
+                    state <= RECV_ROW;
+                end
+
+                DONE_STATE: begin
+                    done <= 1;
+                end
+
+                default: state <= IDLE;
+            endcase
+        end
+    end
+
+endmodule
+
+
+// UART Receiver module
+module UART_RX #(
+    parameter CLK_FREQ = 25000000,
+    parameter BAUD = 115200
+)(
+    input clk,
+    input reset,
+    input rx,
+    output reg [7:0] data_out,
+    output reg valid
+);
+
+    localparam CLKS_PER_BIT = CLK_FREQ / BAUD;
+    localparam HALF_BIT = CLKS_PER_BIT / 2;
+
+    localparam IDLE = 2'd0,
+               START = 2'd1,
+               DATA = 2'd2,
+               STOP = 2'd3;
+
+    reg [1:0] state;
+    reg [15:0] clk_count;
+    reg [2:0] bit_idx;
+    reg [7:0] rx_byte;
+    reg rx_sync1, rx_sync2;
+
+    // Synchronize RX input
+    always @(posedge clk) begin
+        rx_sync1 <= rx;
+        rx_sync2 <= rx_sync1;
+    end
+
+    always @(posedge clk) begin
+        if (reset) begin
+            state <= IDLE;
+            clk_count <= 0;
+            bit_idx <= 0;
+            data_out <= 0;
+            valid <= 0;
+            rx_byte <= 0;
+        end else begin
+            valid <= 0;
+
+            case (state)
+                IDLE: begin
+                    clk_count <= 0;
+                    bit_idx <= 0;
+                    if (rx_sync2 == 0) begin  // Start bit detected
+                        state <= START;
+                    end
+                end
+
+                START: begin
+                    if (clk_count < HALF_BIT - 1) begin
+                        clk_count <= clk_count + 1;
+                    end else begin
+                        if (rx_sync2 == 0) begin  // Still low, valid start
+                            clk_count <= 0;
+                            state <= DATA;
+                        end else begin
+                            state <= IDLE;  // False start
+                        end
+                    end
+                end
+
+                DATA: begin
+                    if (clk_count < CLKS_PER_BIT - 1) begin
+                        clk_count <= clk_count + 1;
+                    end else begin
+                        clk_count <= 0;
+                        rx_byte[bit_idx] <= rx_sync2;
+                        if (bit_idx < 7) begin
+                            bit_idx <= bit_idx + 1;
+                        end else begin
+                            bit_idx <= 0;
+                            state <= STOP;
+                        end
+                    end
+                end
+
+                STOP: begin
+                    if (clk_count < CLKS_PER_BIT - 1) begin
+                        clk_count <= clk_count + 1;
+                    end else begin
+                        clk_count <= 0;
+                        if (rx_sync2 == 1) begin  // Valid stop bit
+                            data_out <= rx_byte;
+                            valid <= 1;
+                        end
+                        state <= IDLE;
+                    end
+                end
+
+                default: state <= IDLE;
+            endcase
+        end
+    end
+
+endmodule

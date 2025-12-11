@@ -37,17 +37,46 @@ def parse_hex_output(text):
     return np.array(matrix, dtype=np.int16)
 
 
-def get_input_image():
-    """Generate the 8x8 input image that matches the FPGA."""
-    # Vertical edge pattern: left half = 0, right half = 63
-    img = np.zeros((8, 8), dtype=np.uint8)
-    for r in range(8):
-        for c in range(8):
-            if c < 4:
-                img[r, c] = 0
-            else:
-                img[r, c] = 63
-    return img
+def get_input_image(hex_file="image_data.hex", img_size=None):
+    """Load the input image from image_data.hex (same data sent to FPGA).
+
+    If img_size is None, auto-detect from file size.
+    """
+    try:
+        with open(hex_file, "r") as f:
+            lines = f.readlines()
+
+        pixels = []
+        for line in lines:
+            line = line.strip()
+            if line:
+                # Parse hex, convert to signed Q7
+                val = int(line, 16)
+                if val >= 0x80:
+                    val = val - 0x100  # Convert to signed
+                pixels.append(val)
+
+        # Auto-detect size if not specified
+        if img_size is None:
+            img_size = int(np.sqrt(len(pixels)))
+
+        # Reshape to image
+        img = np.array(pixels, dtype=np.int8).reshape(img_size, img_size)
+        print(f"Loaded input image from {hex_file}: {img_size}x{img_size}")
+        return img
+    except FileNotFoundError:
+        print(f"Warning: {hex_file} not found, using test pattern")
+        if img_size is None:
+            img_size = 8
+        # Fallback: test pattern matching FPGA
+        img = np.zeros((img_size, img_size), dtype=np.int8)
+        for r in range(img_size):
+            for c in range(img_size):
+                if r >= 2 and r <= 5 and c >= 2 and c <= 5:
+                    img[r, c] = 32 + (r - 2) * 16 + (c - 2) * 8
+                else:
+                    img[r, c] = 16
+        return img
 
 
 def render_image(data, title="FPGA Convolution Output", output_file=None):
@@ -59,28 +88,30 @@ def render_image(data, title="FPGA Convolution Output", output_file=None):
 
         # Top row: Input image
         input_img = get_input_image()
+        img_size = input_img.shape[0]
 
         ax_input = axes[0, 0]
-        im_input = ax_input.imshow(
-            input_img, cmap="gray", interpolation="nearest", vmin=0, vmax=255
+        im_input = ax_input.imshow(input_img, cmap="gray", interpolation="nearest")
+        ax_input.set_title(
+            f"Input Image ({img_size}x{img_size})\nFrom image_data.hex (Q7)"
         )
-        ax_input.set_title("Input Image (8x8)\nVertical edge at column 4")
         ax_input.set_xlabel("Column")
         ax_input.set_ylabel("Row")
         plt.colorbar(im_input, ax=ax_input)
 
-        # Add value annotations to input
-        for i in range(8):
-            for j in range(8):
-                ax_input.text(
-                    j,
-                    i,
-                    f"{input_img[i, j]}",
-                    ha="center",
-                    va="center",
-                    fontsize=7,
-                    color="white" if input_img[i, j] < 32 else "black",
-                )
+        # Add value annotations to input (only if small enough)
+        if img_size <= 8:
+            for i in range(img_size):
+                for j in range(img_size):
+                    ax_input.text(
+                        j,
+                        i,
+                        f"{input_img[i, j]}",
+                        ha="center",
+                        va="center",
+                        fontsize=7,
+                        color="white" if input_img[i, j] < 32 else "black",
+                    )
 
         # Top middle: Kernel visualization
         ax_kernel = axes[0, 1]
@@ -256,6 +287,8 @@ def read_from_serial(port, baudrate=115200, timeout=5):
 
 
 def main():
+    output_file = "edge_detection_result.png"  # Default output file
+
     if len(sys.argv) > 1:
         if sys.argv[1] == "--serial":
             port = sys.argv[2] if len(sys.argv) > 2 else "COM3"
@@ -294,7 +327,7 @@ def main():
     print("\nRaw values:")
     print(data)
 
-    render_image(data, "Sobel Edge Detection Output")
+    render_image(data, "Sobel Edge Detection Output", output_file=output_file)
 
 
 if __name__ == "__main__":
