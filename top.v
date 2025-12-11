@@ -9,11 +9,10 @@ module top_go_board(
     output LED4       // Show done state
 );
 
-    parameter TILE_WIDTH = 2;  // 2x2 MAC array for HX1K
     parameter WORD_WIDTH = 8;
     parameter ACC_W = 16;
-    // Test 4x4 with non-identity B
-    parameter M = 4, N = 4, P = 4;
+    parameter IMG_W = 8;      // 8x8 test image
+    parameter IMG_H = 8;
     parameter CLK_FREQ = 25000000;
     parameter BAUD = 115200;
 
@@ -52,22 +51,16 @@ module top_go_board(
     wire controller_done;
     wire controller_uart_busy;
     
-    Controller #(
-        .M(M),
-        .N(N),
-        .P(P),
-        .TILE_WIDTH(TILE_WIDTH),
+    ConvController #(
         .WORD_WIDTH(WORD_WIDTH),
         .ACC_W(ACC_W),
+        .IMG_W(IMG_W),
+        .IMG_H(IMG_H),
         .CLK_FREQ(CLK_FREQ),
         .BAUD(BAUD)
     ) controller_inst (
         .clk(clk),
         .reset(reset),
-        .reset_acc(),
-        .start_tile(),
-        .enabled(),
-        .latch_result(),
         .done(controller_done),
         .uart_tx(uart_tx),
         .uart_busy_out(controller_uart_busy)

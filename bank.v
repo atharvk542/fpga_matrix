@@ -1,53 +1,68 @@
-// A_bank - provides values from matrix A
-// A is stored in row-major order: A[row][col]
-// For testing: A[row][col] = row * N + col + 1
-// Returns 0 for out-of-bounds accesses (handles edge tiles)
-
-module A_bank #(
-    parameter ADDR_W = 4,     // Reduced: max 15x15
+// Image bank - returns pixel value for given output position and kernel index
+module ImageBank #(
     parameter DATA_W = 8,
-    parameter M = 4,          // Number of rows in A
-    parameter N = 4           // Number of columns in A
+    parameter IMG_W = 8,
+    parameter IMG_H = 8
 )(
     input clk,
-    input [ADDR_W-1:0] row,   // Which row of A (0 to M-1)
-    input [ADDR_W-1:0] col,   // Which column of A (0 to N-1), this is the k index
-    output reg signed [DATA_W-1:0] dout
+    input [3:0] out_row,    // Output pixel row
+    input [3:0] out_col,    // Output pixel col  
+    input [3:0] k_idx,      // Kernel index 0-8
+    output reg signed [DATA_W-1:0] pixel
 );
-    // Test pattern: A[row][col] = row * N + col + 1
-    // Returns 0 if out of bounds
+    // k_idx maps to kernel position:
+    // 0 1 2
+    // 3 4 5
+    // 6 7 8
+    wire [3:0] k_row = k_idx / 3;  // 0, 1, or 2
+    wire [3:0] k_col = k_idx % 3;  // 0, 1, or 2
     
+    wire [3:0] img_row = out_row + k_row;
+    wire [3:0] img_col = out_col + k_col;
+    
+    // Test pattern: vertical edge in the middle
+    // Left half = 0 (black), Right half = 255 (white)
+    //  0  0  0  0 | 255 255 255 255
+    //  0  0  0  0 | 255 255 255 255
+    //  ...
+    // This creates a sharp vertical edge at column 4
     always @(posedge clk) begin
-        if (row < M && col < N)
-            dout <= row * N + col + 1;
-        else
-            dout <= 0;
+        if (img_row < IMG_H && img_col < IMG_W) begin
+            if (img_col < 4)
+                pixel <= 8'd0;    // Left half: black
+            else
+                pixel <= 8'd63;   // Right half: white (using 63 to avoid overflow)
+        end else
+            pixel <= 0;
     end
 endmodule
 
 
-// B_bank - provides values from matrix B
-// For testing: B[i][j] = i + j + 1
-// Returns 0 for out-of-bounds accesses
-
-module B_bank #(
-    parameter ADDR_W = 4,     // Reduced: max 15x15
-    parameter DATA_W = 8,
-    parameter N = 4,          // Number of rows in B
-    parameter P = 4           // Number of columns in B
+// Kernel bank - stores 3x3 convolution kernel
+module KernelBank #(
+    parameter DATA_W = 8
 )(
     input clk,
-    input [ADDR_W-1:0] row,   // Which row of B (0 to N-1), this is the k index
-    input [ADDR_W-1:0] col,   // Which column of B (0 to P-1)
-    output reg signed [DATA_W-1:0] dout
+    input [3:0] k_idx,
+    output reg signed [DATA_W-1:0] weight
 );
-    // Test pattern: B[row][col] = row + col + 1
-    // For 4x2: B = [[1,2], [2,3], [3,4], [4,5]]
-    
+    // Sobel horizontal edge detection kernel:
+    // [-1  0  1]
+    // [-2  0  2]
+    // [-1  0  1]
+    // Detects vertical edges (horizontal gradient)
     always @(posedge clk) begin
-        if (row < N && col < P)
-            dout <= row + col + 1;
-        else
-            dout <= 0;
+        case (k_idx)
+            4'd0:    weight <= -8'sd1;  // top-left
+            4'd1:    weight <= 8'sd0;   // top-center
+            4'd2:    weight <= 8'sd1;   // top-right
+            4'd3:    weight <= -8'sd2;  // mid-left
+            4'd4:    weight <= 8'sd0;   // center
+            4'd5:    weight <= 8'sd2;   // mid-right
+            4'd6:    weight <= -8'sd1;  // bot-left
+            4'd7:    weight <= 8'sd0;   // bot-center
+            4'd8:    weight <= 8'sd1;   // bot-right
+            default: weight <= 8'sd0;
+        endcase
     end
 endmodule
