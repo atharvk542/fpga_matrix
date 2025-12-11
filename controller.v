@@ -1,18 +1,14 @@
-// GPU Controller - orchestrates block-wise matrix multiplication
-// Computes C[M×P] = A[M×N] × B[N×P] using TILE_WIDTH×TILE_WIDTH MAC array
-// Outputs tiles immediately after computation (no result buffer)
-
 module Controller #(
-    parameter ADDR_W = 4,     // Reduced: max 15x15 matrices
+    parameter ADDR_W = 4,     // max 15x15 matrices now sadly
     parameter WORD_WIDTH = 8,
     parameter ACC_W = 16,
     parameter TILE_WIDTH = 2,
-    parameter M = 4,          // Rows of A and C
-    parameter N = 4,          // Cols of A, Rows of B
-    parameter P = 4,          // Cols of B and C
+    parameter M = 4,
+    parameter N = 4,
+    parameter P = 4,
     parameter CLK_FREQ = 25000000,
     parameter BAUD = 115200,
-    parameter FRAC_BITS = 0   // Fixed-point fractional bits
+    parameter FRAC_BITS = 7 // for fixed point
 )(
     input clk,
     input reset,
@@ -25,11 +21,11 @@ module Controller #(
     output wire uart_busy_out
 );
 
-    // Calculate number of tiles
+    // calculate number of tiles
     localparam TILES_M = (M + TILE_WIDTH - 1) / TILE_WIDTH;
     localparam TILES_P = (P + TILE_WIDTH - 1) / TILE_WIDTH;
 
-    // FSM states
+    // states
     localparam IDLE          = 4'd0,
                WAIT_START    = 4'd1,
                SETUP_TILE    = 4'd2,
@@ -50,40 +46,40 @@ module Controller #(
 
     reg [4:0] state;
 
-    // Tile position counters
-    reg [7:0] tile_row;       // Current tile row being output
-    reg [7:0] tile_col;       // Current tile column being computed/output
+    // tile position counters
+    reg [7:0] tile_row;
+    reg [7:0] tile_col;
     
-    // Row within tile being output (0 to TILE_WIDTH-1)
+    // row within tile being output from 0 to TILE_WIDTH - 1
     reg [3:0] local_row;
     
-    // Inner loop counter for computation
+    // inner loop counter
     reg [7:0] k;
     
     // UART output column within tile
     reg [3:0] uart_col_idx;
     
-    // Valid columns in current tile (for edge handling)
+    // valid columns in current tile (for edge handling)
     reg [3:0] tile_cols_valid;
 
-    // Loop variable
+    // loop variable
     integer loop_idx;
 
-    // Bank addresses
+    // bank addresses
     reg [ADDR_W-1:0] addrA[0:TILE_WIDTH-1];
     wire signed [WORD_WIDTH-1:0] doutA[0:TILE_WIDTH-1];
     reg [ADDR_W-1:0] addrB[0:TILE_WIDTH-1];
     wire signed [WORD_WIDTH-1:0] doutB[0:TILE_WIDTH-1];
 
-    // Row/column select for banks
+    // row/column select for banks
     reg [ADDR_W-1:0] rowA[0:TILE_WIDTH-1];
     reg [ADDR_W-1:0] colB[0:TILE_WIDTH-1];
 
-    // Direct wires from BRAM to MACs
+    // direct wires from BRAM to MACs
     wire signed [WORD_WIDTH-1:0] A_values[0:TILE_WIDTH-1];
     wire signed [WORD_WIDTH-1:0] B_values[0:TILE_WIDTH-1];
     
-    // Instantiate A and B banks
+    // instantiate A and B banks
     genvar i;
     generate
         for (i = 0; i < TILE_WIDTH; i = i + 1) begin : BANKS
@@ -166,11 +162,10 @@ module Controller #(
 
     assign uart_busy_out = uart_busy;
 
-    // Main FSM
-    // Strategy: For each matrix row, compute and output all tiles in that row
-    // tile_row: which tile row (also determines which matrix rows)
-    // local_row: which row within the tile (0 to TILE_WIDTH-1)
-    // tile_col: which tile column (iterate through all for each local_row)
+    // the actual fsm logic lies here
+    // tile_row: which tile row out of all the tiles
+    // local_row: which row within tile
+    // tile_col: which column within tile which we iterate based on local_row
     
     always @(posedge clk) begin
         if (reset) begin
@@ -195,7 +190,7 @@ module Controller #(
                 colB[loop_idx] <= 0;
             end
         end else begin
-            // Default outputs
+            // default outputs
             reset_acc <= 0;
             start_tile <= 0;
             enabled <= 0;
@@ -211,13 +206,15 @@ module Controller #(
                 end
 
                 WAIT_START: begin
-                    // Extra wait to ensure all registers are stable after reset
+                    // extra wait to ensure all registers are stable after reset
+                    // was getting garbage values because i wasn't waiting so
+                    // might as well just make it wait a bit
                     state <= SETUP_TILE;
                 end
 
                 SETUP_TILE: begin
                     // tile_row, tile_col, local_row are now stable
-                    // Calculate valid columns for edge handling
+                    // calculate valid columns for edge handling
                     if (tile_col * TILE_WIDTH + TILE_WIDTH <= P)
                         tile_cols_valid <= TILE_WIDTH;
                     else
@@ -240,7 +237,7 @@ module Controller #(
                 end
 
                 WAIT_RESET: begin
-                    // Wait for MAC reset to complete, addresses now stable
+                    // wait for MAC reset to complete again becasue i need it done
                     state <= WAIT_BRAM1;
                 end
 
@@ -282,16 +279,17 @@ module Controller #(
                 end
 
                 WAIT_LATCH: begin
-                    // Wait for mac_results to be valid after latch
+                    // wait for mac_results to be valid after latch
                     state <= SEND_UART;
                 end
 
                 SEND_UART: begin
-                    // Output only the current local_row from this tile
+                    // this constantly streams output so 
+                    // outputs while it is doing computation
+                    // output only the current local_row from this tile
                     if (!uart_busy) begin
                         uart_data_in <= mac_results[local_row][uart_col_idx];
                         uart_send <= 1;
-                        // Newline only at end of full matrix row
                         uart_newline <= (uart_col_idx == tile_cols_valid - 1) && 
                                        (tile_col == TILES_P - 1);
                         state <= WAIT_UART;
@@ -301,43 +299,42 @@ module Controller #(
                 WAIT_UART: begin
                     if (!uart_busy) begin
                         if (uart_col_idx < tile_cols_valid - 1) begin
-                            // More columns in this tile row
+                            // more columns in this tile row
                             uart_col_idx <= uart_col_idx + 1;
                             state <= SEND_UART;
                         end else begin
-                            // Done with this tile's row
+                            // done with this tile's row
                             state <= NEXT_COL_TILE;
                         end
                     end
                 end
 
                 NEXT_COL_TILE: begin
-                    // Move to next tile column (same local_row)
+                    // move to next tile column (same local_row)
                     if (tile_col < TILES_P - 1) begin
                         tile_col <= tile_col + 1;
                         state <= SETUP_TILE;  // Compute next tile
                     end else begin
-                        // Finished all tiles for this matrix row
+                        // finished all tiles for this matrix row
                         state <= NEXT_ROW_IN_TILE;
                     end
                 end
 
                 NEXT_ROW_IN_TILE: begin
-                    // Move to next row
+                    // move to next row
                     if (local_row < TILE_WIDTH - 1 && 
                         tile_row * TILE_WIDTH + local_row + 1 < M) begin
-                        // Next row within same tile row
+                        // next row within same tile row
                         local_row <= local_row + 1;
                         tile_col <= 0;
                         state <= SETUP_TILE;
                     end else if (tile_row < TILES_M - 1) begin
-                        // Next tile row
+                        // next tile row
                         tile_row <= tile_row + 1;
                         tile_col <= 0;
                         local_row <= 0;
                         state <= SETUP_TILE;
                     end else begin
-                        // All done
                         state <= DONE_STATE;
                     end
                 end

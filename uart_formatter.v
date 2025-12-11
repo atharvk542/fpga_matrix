@@ -1,4 +1,4 @@
-// UART Formatter - converts values to hex ASCII and sends over UART
+// converts values to ascii and sends over uart
 module UART_Formatter #(
     parameter DATA_W = 16,
     parameter CLK_FREQ = 25000000,
@@ -8,7 +8,7 @@ module UART_Formatter #(
     input reset,
     input [DATA_W-1:0] data_in,
     input send,
-    input newline,  // Send newline after this value
+    input newline,  // send newline after this value
     output tx,
     output reg busy
 );

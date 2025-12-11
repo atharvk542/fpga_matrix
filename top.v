@@ -1,33 +1,26 @@
 `timescale 1ns/1ps
 
-module top_go_board(
-    input CLK,        // 25MHz clock from go-board
-    output TX,        // UART TX pin
-    output LED1,      // Blink LED to show FPGA is alive
-    output LED2,      // Show reset state
-    output LED3,      // Show UART busy
-    output LED4       // Show done state
+module top(
+    input CLK, // 25MHz clock from fpga
+    output TX, // UART TX pin
+    output LED1, // blink LED to show FPGA is alive
+    output LED2, // show reset state
+    output LED3, // show UART busy
+    output LED4 // show done state
 );
 
-    // Test configuration
-    // 0=Matrix multiply (Q7), 1=Edge detection (Q7 grayscale)
+    // 0=matrix multiply, 1=edge detection
     parameter TEST_MODE = 1;
     
-    // Fixed-point configuration
-    parameter WORD_WIDTH = 8;
+    parameter WORD_WIDTH = 8; // bit width (fixed point holding)
     parameter ACC_W = 16;
-    parameter FRAC_BITS = 7;  // Q7 format: 1 sign bit + 7 fractional bits
-                              // Range: -1.0 to 0.9921875 (step = 1/128)
-                              // Example: 64 = 0.5, 127 = 0.992, -128 = -1.0
+    parameter FRAC_BITS = 7;  // Q7 fixed-point format
     
-    // Matrix multiply test (TEST_MODE=0)
-    parameter M = 2, N = 2, P = 2;  // 2x2 × 2x2 = 2x2
+    parameter M = 2, N = 2, P = 2; // dimensions
     parameter TILE_WIDTH = 2;
-    
-    // Convolution test (TEST_MODE=1)
-    parameter IMG_W = 32;      // 32x32 image (max for 4-bit tile counters)
+    parameter IMG_W = 32;
     parameter IMG_H = 32;
-    parameter USE_CUSTOM_IMAGE = 1;  // 0=test pattern, 1=custom image (flower)
+    parameter USE_CUSTOM_IMAGE = 1;
     
     parameter CLK_FREQ = 25000000;
     parameter BAUD = 115200;
@@ -37,7 +30,6 @@ module top_go_board(
 
     assign clk = CLK;
     
-    // Power-on reset: hold reset for ~1ms then release
     reg [15:0] reset_counter = 0;
     
     always @(posedge clk) begin
@@ -49,7 +41,7 @@ module top_go_board(
         end
     end
 
-    // Heartbeat LED: ~1Hz blink
+    // heartbeat LED 1Hz blink
     reg [24:0] blink_counter = 0;
     reg led1_state = 0;
     
@@ -62,19 +54,13 @@ module top_go_board(
         end
     end
     
-    // Controller selection based on TEST_MODE
+    // controller selection based on TEST_MODE
     wire uart_tx;
     wire controller_done;
     wire controller_uart_busy;
     
     generate
         if (TEST_MODE == 0) begin : MATRIX_MULT_TEST
-            // Matrix multiplication test with Q7 fixed-point
-            // Test matrices:
-            // A (2x2) = [[0.5, 0.25],    (Q7: [[64, 32],
-            //            [0.75, 1.0]]           [96, 127]])
-            // B (2x2) = [[1.0, 0.5],     (Q7: [[127, 64],
-            //            [0.25, 0.75]]          [32, 96]])
             Controller #(
                 .M(M),
                 .N(N),
@@ -97,8 +83,6 @@ module top_go_board(
                 .uart_busy_out(controller_uart_busy)
             );
         end else if (TEST_MODE == 1) begin : EDGE_DETECTION_TEST
-            // Edge detection test with Q7 grayscale image (0.0 to 1.0)
-            // Sobel horizontal kernel for edge detection
             ConvController #(
                 .WORD_WIDTH(WORD_WIDTH),
                 .ACC_W(ACC_W),

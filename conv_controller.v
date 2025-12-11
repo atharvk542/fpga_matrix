@@ -1,14 +1,12 @@
-// Convolution Controller - performs 2D convolution using 4 MACs
-// Computes 4 output pixels in parallel (2x2 tile), outputs row-by-row
-
+// 2d convolution via a fixed 3x3 image kernel using 4 MACs in parallel
 module ConvController #(
     parameter WORD_WIDTH = 8,
     parameter ACC_W = 16,
-    parameter IMG_W = 8,      // Input image width
-    parameter IMG_H = 8,      // Input image height
+    parameter IMG_W = 8,
+    parameter IMG_H = 8,
     parameter CLK_FREQ = 25000000,
     parameter BAUD = 115200,
-    parameter FRAC_BITS = 0,  // Fixed-point fractional bits (0 = integer mode)
+    parameter FRAC_BITS = 7,  // fixed point
     parameter USE_CUSTOM_IMAGE = 1  // 0=test pattern, 1=custom image from image_bram.v
 )(
     input clk,
@@ -18,9 +16,9 @@ module ConvController #(
     output wire uart_busy_out
 );
 
-    // Output image size (valid convolution, no padding)
-    localparam OUT_W = IMG_W - 2;  // 6 for 8x8 input
-    localparam OUT_H = IMG_H - 2;  // 6 for 8x8 input
+    // output image size
+    localparam OUT_W = IMG_W - 2; // just trust me this works its -2
+    localparam OUT_H = IMG_H - 2;
     localparam TILES_X = (OUT_W + 1) / 2;  // 3 tiles across
     localparam TILES_Y = (OUT_H + 1) / 2;  // 3 tiles down
 
@@ -42,15 +40,14 @@ module ConvController #(
 
     reg [3:0] state;
 
-    // Tile position (which 2x2 output tile)
-    // widened to support larger images (up to 64x64)
+    // tile position (which 2x2 output tile)
     reg [5:0] tile_x;
     reg [5:0] tile_y;
     
-    // Which row of tile we're outputting (0 or 1)
+    // which row of tile we're outputting (0 or 1)
     reg local_row;
     
-    // Kernel index (0-8 for 3x3)
+    // kernel index
     reg [3:0] k_idx;
     
     // UART column within row (0 or 1)
@@ -60,20 +57,20 @@ module ConvController #(
     reg reset_acc;
     reg enabled;
 
-    // Kernel position for banks
+    // kernel position for banks
     reg [3:0] kernel_pos;
     
-    // Pixel values from image banks (4 pixels for 2x2 tile)
+    // pixel values from image banks (4 pixels for 2x2 tile)
     wire signed [WORD_WIDTH-1:0] img_pixel [0:3];
     
-    // Kernel weight (same for all MACs)
+    // kernel weight (same for all MACs)
     wire signed [WORD_WIDTH-1:0] kernel_val;
 
-    // Current output position (widened to address full image)
+    // current output position 
     wire [6:0] base_out_row = tile_y * 2;
     wire [6:0] base_out_col = tile_x * 2;
 
-    // Image bank instances - one per output pixel in 2x2 tile
+    // bunch of image banks per output pixel in 2x2 output
     genvar p;
     generate
         for (p = 0; p < 4; p = p + 1) begin : IMG_BANKS
@@ -92,7 +89,7 @@ module ConvController #(
         end
     endgenerate
 
-    // Single kernel bank
+    // single kernel bank (i mean theres only one kernel)
     KernelBank #(
         .DATA_W(WORD_WIDTH)
     ) kern_bank (
@@ -101,7 +98,7 @@ module ConvController #(
         .weight(kernel_val)
     );
 
-    // MAC array - 4 MACs computing 2x2 output tile in parallel
+    // MAC array with only 4 MACs becasue this FPGA is tiny i guess
     wire signed [ACC_W-1:0] mac_out [0:3];
     reg signed [ACC_W-1:0] results [0:3];
     
@@ -144,12 +141,7 @@ module ConvController #(
 
     assign uart_busy_out = uart_busy;
 
-    // Output is row-by-row:
-    // For each row of output image:
-    //   For each tile column:
-    //     Compute 2x2 tile, output just the current row (2 pixels)
-    //   Then go back and output second row of all tiles
-
+    // output is row by row
     always @(posedge clk) begin
         if (reset) begin
             state <= IDLE;
@@ -239,7 +231,7 @@ module ConvController #(
                             uart_data <= (uart_col == 0) ? results[2] : results[3];
                         
                         uart_send <= 1;
-                        // Newline at end of output row
+                        // newline at end of output row
                         uart_newline <= (uart_col == 1) && (tile_x == TILES_X - 1);
                         state <= WAIT_UART;
                     end
@@ -251,7 +243,6 @@ module ConvController #(
                             uart_col <= 1;
                             state <= SEND_UART;
                         end else begin
-                            // Done with this tile's current row
                             state <= NEXT_COL;
                         end
                     end
@@ -259,11 +250,11 @@ module ConvController #(
 
                 NEXT_COL: begin
                     if (tile_x < TILES_X - 1) begin
-                        // Next tile column, same row
+                        // next tile column, same row
                         tile_x <= tile_x + 1;
                         state <= INIT_TILE;
                     end else begin
-                        // End of row
+                        // end of row
                         state <= NEXT_ROW;
                     end
                 end
@@ -271,11 +262,11 @@ module ConvController #(
                 NEXT_ROW: begin
                     tile_x <= 0;
                     if (local_row == 0) begin
-                        // Output second row of this tile row
+                        // output second row of this tile row
                         local_row <= 1;
                         state <= INIT_TILE;
                     end else begin
-                        // Move to next tile row
+                        // move to next tile row
                         local_row <= 0;
                         if (tile_y < TILES_Y - 1) begin
                             tile_y <= tile_y + 1;
@@ -298,11 +289,13 @@ module ConvController #(
 endmodule
 
 
-// Simple MAC for convolution
+// MAC adapted for convolution
+// essentially just simplified, only outputs acc_out
+// no latch needed, scales every cycle, no real params
 module ConvMac #(
     parameter DATA_W = 8,
     parameter ACC_W = 16,
-    parameter FRAC_BITS = 0   // Fixed-point fractional bits
+    parameter FRAC_BITS = 7 // fixed point
 )(
     input clk,
     input reset_acc,
@@ -319,8 +312,7 @@ module ConvMac #(
             acc_out <= 0;
         end else if (enabled) begin
             acc_internal <= acc_internal + pixel * weight;
-            // Apply fixed-point scaling continuously (for convolution, scale at end)
-            // For now, output scaled version
+            /// scaled fixed point version
             acc_out <= (FRAC_BITS > 0) ? (acc_internal >>> FRAC_BITS) : acc_internal;
         end
     end
